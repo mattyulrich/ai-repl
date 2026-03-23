@@ -35,14 +35,16 @@ ai-repl/
 1. Create vterm (or term fallback) buffer with the agent CLI command
 2. Use `save-window-excursion` to create the buffer without auto-displaying it
 3. Display the buffer in a side window via `display-buffer-in-side-window`
-4. Side window uses `ai-repl-window-side` (default `'bottom`) and `ai-repl-window-size` (default `0.25`)
+4. Side window uses `ai-repl-window-side` (default `'bottom`) and `ai-repl-window-size` (default `0.35`)
 
 ### F2: Quit (`q`)
 
 1. If no active REPL buffer, message "No active AI REPL buffer"
 2. If multiple instances, use `completing-read` to pick which one
 3. Prompt with `y-or-n-p "Quit AI REPL ...?"`
-4. If yes: delete window, kill the buffer
+4. If yes: gracefully shut down the agent first (Claude: `/exit`, Codex: Ctrl+C)
+5. Poll for process exit (0.5s intervals, up to 5s), then force-kill if needed
+6. Delete window and kill the buffer
 
 ### F3: Toggle Visibility (`v`)
 
@@ -88,7 +90,7 @@ Toggle between claude-code and codex-cli, prompt to restart if REPL is active.
 | `ai-repl-codex-command` | string | `"codex"` | Codex CLI command |
 | `ai-repl-backend` | choice | `'vterm` | Terminal backend |
 | `ai-repl-window-side` | choice | `'bottom` | Side to pin REPL window |
-| `ai-repl-window-size` | float | `0.25` | Window size as fraction |
+| `ai-repl-window-size` | float | `0.35` | Window size as fraction |
 
 ---
 
