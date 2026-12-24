@@ -11,7 +11,8 @@ and agent-shell 1.1.7. This file is the contract the code and tests are written 
 - `layers/ai-repl/packages.el`: Spacemacs layer (`SPC a a`)
 - `tests/ai-repl-tests.el`: unit tests, agent-shell calls stubbed
 - `tests/ai-repl-integration-tests.el`: real agent-shell against `tests/mock-acp-agent.py`
-- `Makefile`: `make test`, with dependency directories in `DEPS`
+- `Makefile`: `make deps`, then `make test`
+- `AGENTS.md`: how to test, debug and change ai-repl
 
 ## Terms
 
