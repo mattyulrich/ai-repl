@@ -1,140 +1,109 @@
-# ai-repl Implementation Plan
+# ai-repl: a Spacemacs menu over agent-shell
 
-## Context
+ai-repl v0.3.0 is a thin layer over [agent-shell](https://github.com/xenodium/agent-shell).
+agent-shell owns sessions, agents, models and permissions. ai-repl owns the menu,
+the side-window panel, and sending text from code buffers. Requires Emacs 29.1
+and agent-shell 1.1.7. This file is the contract the code and tests are written against.
 
-ai-repl is a CIDER-style Emacs REPL integration for AI coding agents (Claude Code, Codex CLI). The current v0.1.0 implementation has basic session management and send functions but needs significant rework to support window management (side windows with toggle/resize/move), hierarchical keybinding menus, instance-numbered buffer naming, and proper submit behavior. The package must work in both vanilla Emacs (C-c a prefix) and Spacemacs (SPC a a prefix).
+## Files
 
----
+- `ai-repl.el`: core package
+- `layers/ai-repl/packages.el`: Spacemacs layer (`SPC a a`)
+- `tests/ai-repl-tests.el`: unit tests, agent-shell calls stubbed
+- `tests/ai-repl-integration-tests.el`: real agent-shell against `tests/mock-acp-agent.py`
+- `Makefile`: `make test`, with dependency directories in `DEPS`
 
-## File Structure
+## Terms
 
-```
-ai-repl/
-├── ai-repl.el                      # Core package (~540 lines)
-├── ai-agent-plan.md                 # This plan (canonical reference)
-├── tests/
-│   └── ai-repl-tests.el            # ERT test suite
-├── layers/ai-repl/
-│   ├── packages.el                  # Spacemacs layer
-│   └── local/ai-repl -> ../../../   # Symlink (exists)
-```
+- **Instance**: a live buffer in `(agent-shell-buffers)`, across all projects.
+- **Project instances**: `(agent-shell-project-buffers)`, most recently used first.
+- **Panel window**: a side window (non-nil `window-side` parameter) showing an instance.
+  Panel commands never touch an instance shown in an ordinary window.
+  Show/hide, move and resize act on the selected frame; Quit cleans up every frame.
 
----
+## Variables
 
-## Feature Specifications
+- `ai-repl-default-agent` (default `claude-code`): agent-shell identifier preselected by Open
+- `ai-repl-window-side` (default `bottom`): `bottom`, `top`, `left` or `right`
+- `ai-repl-window-size` (default `0.35`): fraction of the frame
+- `ai-repl-prompt-history`: minibuffer history for send-with-prompt
+- Loading ai-repl sets `agent-shell-display-action` to `(ai-repl--display-buffer)`.
 
-### F1: Open (`o`)
+Removed: `ai-repl-agent`, `ai-repl-backend`, `ai-repl-claude-command`,
+`ai-repl-codex-command`, `ai-repl-toggle-agent`, and all vterm/term code.
 
-**Buffer naming**: `*claude:ai-repl(N):project-name*` or `*codex:ai-repl(N):project-name*`
-- N = instance number (1-indexed, auto-incremented)
-- Agent name derived from `ai-repl-agent` custom var (`claude-code` → `"claude"`, `codex-cli` → `"codex"`)
-- Project name from `project-current` with `default-directory` basename fallback
-- Instance number: scan `buffer-list` for matching pattern via regex, take max + 1
+## Behaviour
 
-**Behavior**:
-1. Create vterm (or term fallback) buffer with the agent CLI command
-2. Use `save-window-excursion` to create the buffer without auto-displaying it
-3. Display the buffer in a side window via `display-buffer-in-side-window`
-4. Side window uses `ai-repl-window-side` (default `'bottom`) and `ai-repl-window-size` (default `0.35`)
+### Display: `ai-repl--display-buffer (buffer alist)`
+A `display-buffer` action function. Shows BUFFER in a side window at the configured
+side and size, with `no-delete-other-windows`, and returns the window. Each buffer keeps
+its own slot in the permanent buffer-local `ai-repl--slot`: the lowest non-negative
+integer no other live buffer holds. Instances therefore sit side by side and never replace each other.
 
-### F2: Quit (`q`)
+### Open (`o`): `ai-repl-open`
+1. `ai-repl--read-agent` calls `agent-shell-select-config` with `agent-shell-agent-configs`
+   bound to the installed agents only, and `agent-shell-preferred-agent-config` bound to
+   `(preselect . <ai-repl-default-agent>)`. It always asks. No agent installed: `user-error`.
+2. Installed means the command of the config's client is found by `executable-find`.
+   `ai-repl--installed-configs` returns the resolved config alists. A config whose
+   client maker signals is kept, so that choosing it shows the reason.
+3. Calls `agent-shell-start :config CONFIG` with `agent-shell-session-strategy` bound to `new`.
+4. Always a new instance, never a reused one. The previously selected window stays selected.
 
-1. If no active REPL buffer, message "No active AI REPL buffer"
-2. If multiple instances, use `completing-read` to pick which one
-3. Prompt with `y-or-n-p "Quit AI REPL ...?"`
-4. If yes: gracefully shut down the agent first (Claude: `/exit`, Codex: Ctrl+C)
-5. Poll for process exit (0.5s intervals, up to 5s), then force-kill if needed
-6. Delete window and kill the buffer
+### Resume (`R`): `ai-repl-resume`
+As Open, but with the strategy bound to `prompt`, so agent-shell offers past sessions.
 
-### F3: Toggle Visibility (`v`)
+### Quit (`q`): `ai-repl-quit`
+- No instances: message `No active AI REPL`, nothing else.
+- One: `y-or-n-p`, then kill it.
+- Several: `completing-read` over every instance's buffer name, this project's first, plus
+  a final `All` entry. Then one `y-or-n-p`, and kill the choice, or every instance for `All`.
+- Killing uses `kill-buffer`; agent-shell shuts the agent down. Panel windows of killed
+  buffers are deleted. If `kill-buffer` is refused (queued prompts), keep that window.
 
-1. If REPL window is visible → `delete-window` on it (buffer stays alive)
-2. If REPL window is not visible → `ai-repl--display-in-side-window` to re-show
+### Show/hide (`v`): `ai-repl-toggle-visibility`
+Any panel window visible: hide them all. Otherwise show every instance. No instances:
+`user-error`. Buffers stay alive and the selected window does not change.
 
-### F4: Resize (`r`)
+### Move (`m b/t/l/r`): `ai-repl-move-to-bottom`, `-top`, `-left`, `-right`
+Set the side, then redisplay the visible instances there, or all if none is visible.
+No instances: `user-error`.
 
-1. Enter a transient keymap mode with message: "Resize: ↑/↓ to adjust | q/ESC to confirm"
-2. Arrow keys resize by 2 lines/cols
-3. q/ESC exits, saves new size as fraction to `ai-repl-window-size`
-4. Spacemacs uses `spacemacs|define-transient-state` instead
+### Resize (`r`): `ai-repl-resize`, `ai-repl--resize-delta (delta horizontal)`
+Resizes a panel window, then saves the new fraction to `ai-repl-window-size` when the
+change was along the panel's own axis (height for top/bottom, width for left/right).
+Not visible: `user-error` from `ai-repl-resize`; `ai-repl--resize-delta` does nothing.
 
-### F5: Move (`m`) submenu — `b`(bottom), `t`(top), `l`(left), `r`(right)
+### Target: `ai-repl--target (&optional pick)`
+- PICK non-nil: `completing-read` over all instances, this project's first.
+- Otherwise the first project instance; none: `user-error` naming Open and the prefix argument.
 
-1. Set `ai-repl-window-side` to chosen side
-2. Delete current REPL window, re-display at new side
+Every command below takes a prefix argument and passes it as PICK.
 
-### F6: Send (`s`) submenu — `l`(line), `r`(region), `d`(defun), `f`(file), `b`(buffer)
+### Send (`s l/r/d/f/b`): `ai-repl-send-line`, `-region`, `-defun`, `-file`, `-buffer`
+Calls `(agent-shell-insert :text TEXT :no-focus t :shell-buffer TARGET)`. Never submits,
+never moves focus. File sends an absolute `@path` mention, `@"path"` if it contains whitespace.
+Buffer respects narrowing. Region without an active region, or file without a visited file: `user-error`.
 
-Send pastes text + agent-specific newline (no submit):
-- Claude Code: Shift+Return
-- Codex CLI: Ctrl+J
+### Send with prompt (`p l/r/d/f/b`): the same names plus `-with-prompt`
+Resolve the text and target first, then `read-string` with `ai-repl-prompt-history`. With
+TARGET current, call `(agent-shell-prompt-queue (concat TEXT "\n" PROMPT))`: it submits
+when idle and queues when busy. Until the session is ready, ai-repl holds prompts and
+submits them in order on `prompt-ready`, because agent-shell would deliver only the last.
+Text already waiting at an idle prompt is submitted first, separated by a blank line, so
+Send can stage context for it. While the agent is busy that text stays where it is.
+If the agent failed to start: `user-error`, and held prompts move to the kill ring.
 
-### F7: Send with Prompt (`p`) submenu — same sub-keys as send
+### Session controls, run with the target buffer current
+- `M` `ai-repl-set-model`: `agent-shell-set-session-model`
+- `S` `ai-repl-set-mode`: `agent-shell-set-session-mode`
+- `i` `ai-repl-interrupt`: `agent-shell-interrupt`
 
-1. Extract text, prompt with `read-string` (with `ai-repl-prompt-history`)
-2. Compose: text + "\n" + prompt
-3. Send via bracketed paste + Enter (SUBMIT)
+## Keys
 
-### F8: Toggle Agent (`t`)
-
-Toggle between claude-code and codex-cli, prompt to restart if REPL is active.
-
----
-
-## Customization Variables
-
-| Variable | Type | Default | Description |
-|----------|------|---------|-------------|
-| `ai-repl-agent` | choice | `'claude-code` | Active agent |
-| `ai-repl-claude-command` | string | `"claude"` | Claude CLI command |
-| `ai-repl-codex-command` | string | `"codex"` | Codex CLI command |
-| `ai-repl-backend` | choice | `'vterm` | Terminal backend |
-| `ai-repl-window-side` | choice | `'bottom` | Side to pin REPL window |
-| `ai-repl-window-size` | float | `0.35` | Window size as fraction |
-
----
-
-## Keybinding Structure
-
-### Vanilla Emacs (`C-c a` prefix)
-
-```
-C-c a o       → ai-repl-open
-C-c a q       → ai-repl-quit
-C-c a v       → ai-repl-toggle-visibility
-C-c a r       → ai-repl-resize
-C-c a t       → ai-repl-toggle-agent
-
-C-c a m b/t/l/r  → move bottom/top/left/right
-C-c a s l/r/d/f/b → send line/region/defun/file/buffer
-C-c a p l/r/d/f/b → send-with-prompt line/region/defun/file/buffer
-```
-
-### Spacemacs (`SPC a a` prefix)
-
-Same structure under `SPC a a`, with resize using `spacemacs|define-transient-state`.
-
----
-
-## Implementation Status: COMPLETE (v0.2.0)
-
-All features implemented and tested:
-- 49/49 ERT tests passing
-- Batch-mode tests for pure functions and keymaps
-- Window management tests for side window, toggle, and move
-
-### Manual Verification Checklist
-
-- [ ] `SPC a a o` opens a Claude Code session in a bottom side window
-- [ ] Buffer is named `*claude:ai-repl(1):ai-repl*`
-- [ ] Running `SPC a a o` again creates instance (2)
-- [ ] `SPC a a q` prompts and closes on yes
-- [ ] `SPC a a v` hides the REPL; pressing again shows it
-- [ ] `SPC a a r` enters resize transient state
-- [ ] `SPC a a m t` moves REPL to top; `SPC a a m r` moves to right
-- [ ] `SPC a a t` toggles agent, prompts restart if active
-- [ ] `SPC a a s l` sends current line + agent-specific newline (does not submit)
-- [ ] `SPC a a p l` prompts for text, sends line + prompt, SUBMITS
-- [ ] Prompt history works (up arrow recalls previous prompts)
-- [ ] `C-c a o` works in vanilla Emacs mode
-- [ ] Which-key shows proper labels for all prefix keys
+The same letters work under `SPC a a` (Spacemacs) and `C-c a` (`ai-repl-mode`):
+`o` open, `R` resume, `q` quit, `v` show/hide, `r` resize, `M` model, `S` mode, `i` interrupt,
+`s` send, `p` send with prompt, `m` move. `t` is unbound.
+Keymaps: `ai-repl-command-map`, `ai-repl-send-map`, `ai-repl-send-prompt-map`, `ai-repl-move-map`.
+In the layer, Return in an agent-shell buffer inserts a newline in Evil insert state and
+submits in normal state.
